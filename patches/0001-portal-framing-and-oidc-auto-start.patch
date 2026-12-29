@@ -1,0 +1,85 @@
+diff --git a/apps/remix/app/components/forms/signin.tsx b/apps/remix/app/components/forms/signin.tsx
+index ab47a19..6a08f62 100644
+--- a/apps/remix/app/components/forms/signin.tsx
++++ b/apps/remix/app/components/forms/signin.tsx
+@@ -330,6 +330,40 @@ export const SignInForm = ({
+     }
+   };
+ 
++  /**
++   * When `NEXT_PUBLIC_OIDC_AUTO_START_IN_FRAME` is "true" and this page is
++   * either shown inside an operator's own portal (an iframe) or was opened
++   * by that portal with `?sso=...`, start the OIDC sign-in without waiting
++   * for a click, so the portal's user is signed in by the portal. Tried once
++   * per minute at most, so a provider that refuses the user leaves them on
++   * this form instead of looping. A plain direct visit to this page is
++   * unchanged.
++   */
++  useEffect(() => {
++    if (!isOIDCSSOEnabled || env('NEXT_PUBLIC_OIDC_AUTO_START_IN_FRAME') !== 'true') {
++      return;
++    }
++
++    const framed = window.self !== window.top;
++    const asked = new URLSearchParams(window.location.search).get('sso') !== null;
++
++    if ((!framed && !asked) || window.location.hash.length > 1) {
++      return;
++    }
++
++    const key = 'oidc_auto_start_at';
++    const last = Number(window.sessionStorage.getItem(key) ?? 0);
++
++    if (Date.now() - last < 60_000) {
++      return;
++    }
++
++    window.sessionStorage.setItem(key, String(Date.now()));
++
++    void onSignInWithOIDCClick();
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [isOIDCSSOEnabled]);
++
+   useEffect(() => {
+     const hash = window.location.hash.slice(1);
+ 
+diff --git a/apps/remix/server/security-headers.ts b/apps/remix/server/security-headers.ts
+index e87d7cb..636fde9 100644
+--- a/apps/remix/server/security-headers.ts
++++ b/apps/remix/server/security-headers.ts
+@@ -110,12 +110,34 @@ const buildCspHeader = ({ nonce, kind }: { nonce: string; kind: CspPathKind }) =
+   if (kind === 'embed' || kind === 'frameable') {
+     directives.push(`frame-ancestors *`);
+   } else {
+-    directives.push(`frame-ancestors 'self'`);
++    directives.push(['frame-ancestors', `'self'`, ...extraFrameAncestors()].join(' '));
+   }
+ 
+   return directives.join('; ');
+ };
+ 
++/**
++ * Extra origins allowed to frame the full app, from `NEXT_PRIVATE_FRAME_ANCESTORS`
++ * (space or comma separated, e.g. `https://app.example.com`). Lets an operator's
++ * own portal show the app inside its navigation. Only exact https origins are
++ * accepted; anything else is dropped, so a typo can never widen the policy to
++ * a wildcard. Unset (the default) keeps `frame-ancestors 'self'`.
++ */
++export const extraFrameAncestors = (raw: string | undefined = process.env.NEXT_PRIVATE_FRAME_ANCESTORS) => {
++  return (raw ?? '')
++    .split(/[\s,]+/)
++    .filter(Boolean)
++    .flatMap((value) => {
++      try {
++        const url = new URL(value);
++
++        return url.protocol === 'https:' && url.origin === value.replace(/\/+$/, '') ? [url.origin] : [];
++      } catch {
++        return [];
++      }
++    });
++};
++
+ const classifyPath = (path: string): CspPathKind => {
+   if (EMBED_PATH_REGEX.test(path)) {
+     return 'embed';

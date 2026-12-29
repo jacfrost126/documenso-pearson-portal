@@ -1,0 +1,84 @@
+name: Build patched Documenso
+
+# Builds upstream Documenso at a pinned commit with patches/ applied, and pushes the image.
+# Runs on a change to the patch or this file, or by hand.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "patches/**"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  UPSTREAM_REPO: documenso/documenso
+  UPSTREAM_TAG: v2.10.1
+  UPSTREAM_SHA: 36c10d1a9267d20dea90c9e2ed2d22ad89422333
+  IMAGE_TAG: 2.10.1-portal1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out this repository (the patch)
+        uses: actions/checkout@v4
+        with:
+          path: portal
+
+      - name: Check out upstream Documenso at the pinned tag
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ env.UPSTREAM_TAG }}
+          path: documenso
+          persist-credentials: false
+
+      - name: Refuse anything but the pinned commit
+        working-directory: documenso
+        run: |
+          got="$(git rev-parse HEAD)"
+          if [ "$got" != "$UPSTREAM_SHA" ]; then
+            echo "Upstream $UPSTREAM_TAG is $got, expected $UPSTREAM_SHA" >&2
+            exit 1
+          fi
+
+      - name: Apply the patch
+        working-directory: documenso
+        run: |
+          for p in ../portal/patches/*.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          git status --short
+          # Exactly the two AGPL files, nothing under packages/ee.
+          changed="$(git status --short | awk '{print $2}' | sort | tr '\n' ' ')"
+          want="apps/remix/app/components/forms/signin.tsx apps/remix/server/security-headers.ts "
+          if [ "$changed" != "$want" ]; then
+            echo "Unexpected files changed: $changed" >&2
+            exit 1
+          fi
+
+      - name: Log in to the container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        working-directory: documenso
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${IMAGE_TAG}"
+          docker build -f docker/Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0" \
+            --label "org.opencontainers.image.description=Documenso ${UPSTREAM_TAG} with the portal patch from https://github.com/${GITHUB_REPOSITORY}" \
+            -t "$image" .
+          docker push "$image"
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image" >> "$GITHUB_STEP_SUMMARY"
