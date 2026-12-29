@@ -70,15 +70,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set the image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:${IMAGE_TAG}" >> "$GITHUB_ENV"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # One plain image manifest (no provenance or SBOM attachments), pushed by buildx.
       - name: Build and push
-        working-directory: documenso
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: documenso
+          file: documenso/docker/Dockerfile
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=AGPL-3.0
+            org.opencontainers.image.description=Documenso ${{ env.UPSTREAM_TAG }} with the portal patch from https://github.com/${{ github.repository }}
+
+      - name: Record the image digest
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:${IMAGE_TAG}"
-          docker build -f docker/Dockerfile \
-            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.licenses=AGPL-3.0" \
-            --label "org.opencontainers.image.description=Documenso ${UPSTREAM_TAG} with the portal patch from https://github.com/${GITHUB_REPOSITORY}" \
-            -t "$image" .
-          docker push "$image"
           echo "### Image" >> "$GITHUB_STEP_SUMMARY"
-          docker inspect --format '{{index .RepoDigests 0}}' "$image" >> "$GITHUB_STEP_SUMMARY"
+          echo "${IMAGE}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "${IMAGE}@${{ steps.build.outputs.digest }}"
